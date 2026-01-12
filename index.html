@@ -1,0 +1,782 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <!--
+        NEON POINT CLOUD - Face & Hand Landmark Visualizer
+        High density mode with interpolated hand points
+
+        Run via local server:
+        python3 -m http.server 8000
+        Then open: http://localhost:8000/neon-pointcloud.html
+    -->
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Neon Point Cloud</title>
+    <style>
+        * {
+            margin: 0;
+            padding: 0;
+            box-sizing: border-box;
+        }
+
+        body {
+            background: #000;
+            overflow: hidden;
+            font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif;
+            color: #0ff;
+        }
+
+        #canvas {
+            display: block;
+            position: fixed;
+            top: 0;
+            left: 0;
+        }
+
+        #video {
+            display: none;
+        }
+
+        #controls {
+            position: fixed;
+            top: 10px;
+            left: 10px;
+            background: rgba(0, 20, 30, 0.85);
+            border: 1px solid rgba(0, 255, 255, 0.3);
+            border-radius: 8px;
+            padding: 15px;
+            z-index: 100;
+            min-width: 240px;
+            backdrop-filter: blur(10px);
+            transition: transform 0.3s ease;
+        }
+
+        #controls.collapsed {
+            transform: translateX(-210px);
+        }
+
+        #controls h3 {
+            font-size: 14px;
+            margin-bottom: 12px;
+            color: #0ff;
+            text-shadow: 0 0 10px #0ff;
+            display: flex;
+            justify-content: space-between;
+            align-items: center;
+        }
+
+        #togglePanel {
+            background: none;
+            border: 1px solid #0ff;
+            color: #0ff;
+            padding: 2px 8px;
+            border-radius: 4px;
+            cursor: pointer;
+            font-size: 12px;
+        }
+
+        #togglePanel:hover {
+            background: rgba(0, 255, 255, 0.2);
+        }
+
+        .control-group {
+            margin-bottom: 12px;
+        }
+
+        .control-group label {
+            display: block;
+            font-size: 11px;
+            margin-bottom: 4px;
+            color: #8ff;
+        }
+
+        .control-group input[type="range"] {
+            width: 100%;
+            height: 4px;
+            -webkit-appearance: none;
+            background: rgba(0, 255, 255, 0.2);
+            border-radius: 2px;
+            outline: none;
+        }
+
+        .control-group input[type="range"]::-webkit-slider-thumb {
+            -webkit-appearance: none;
+            width: 14px;
+            height: 14px;
+            background: #0ff;
+            border-radius: 50%;
+            cursor: pointer;
+            box-shadow: 0 0 10px #0ff;
+        }
+
+        .btn {
+            width: 100%;
+            padding: 8px 12px;
+            margin-bottom: 8px;
+            background: rgba(0, 255, 255, 0.1);
+            border: 1px solid #0ff;
+            color: #0ff;
+            border-radius: 4px;
+            cursor: pointer;
+            font-size: 12px;
+            transition: all 0.2s;
+        }
+
+        .btn:hover {
+            background: rgba(0, 255, 255, 0.3);
+            box-shadow: 0 0 15px rgba(0, 255, 255, 0.5);
+        }
+
+        .btn.active {
+            background: rgba(0, 255, 255, 0.4);
+        }
+
+        #stats {
+            position: fixed;
+            top: 10px;
+            right: 10px;
+            background: rgba(0, 20, 30, 0.7);
+            border: 1px solid rgba(0, 255, 255, 0.3);
+            border-radius: 4px;
+            padding: 8px 12px;
+            font-size: 11px;
+            font-family: monospace;
+            color: #0ff;
+            z-index: 100;
+        }
+
+        #message {
+            position: fixed;
+            top: 50%;
+            left: 50%;
+            transform: translate(-50%, -50%);
+            text-align: center;
+            font-size: 18px;
+            color: #0ff;
+            text-shadow: 0 0 20px #0ff;
+            z-index: 50;
+            max-width: 80%;
+        }
+
+        #message.error {
+            color: #f55;
+            text-shadow: 0 0 20px #f55;
+        }
+
+        #message .hint {
+            font-size: 12px;
+            margin-top: 10px;
+            opacity: 0.7;
+        }
+
+        .loading-spinner {
+            width: 40px;
+            height: 40px;
+            border: 3px solid rgba(0, 255, 255, 0.2);
+            border-top-color: #0ff;
+            border-radius: 50%;
+            animation: spin 1s linear infinite;
+            margin: 0 auto 15px;
+        }
+
+        @keyframes spin {
+            to { transform: rotate(360deg); }
+        }
+    </style>
+</head>
+<body>
+    <canvas id="canvas"></canvas>
+    <video id="video" playsinline></video>
+
+    <div id="controls">
+        <h3>
+            Controls
+            <button id="togglePanel">◀</button>
+        </h3>
+        <button id="cameraBtn" class="btn">Start Camera</button>
+        <button id="modeBtn" class="btn">Mode: Points</button>
+
+        <div class="control-group">
+            <label>Point Size: <span id="pointSizeVal">4</span></label>
+            <input type="range" id="pointSize" min="1" max="12" value="4" step="0.5">
+        </div>
+
+        <div class="control-group">
+            <label>Trail Strength: <span id="trailVal">0.12</span></label>
+            <input type="range" id="trailStrength" min="0.03" max="0.4" value="0.12" step="0.01">
+        </div>
+
+        <div class="control-group">
+            <label>Glow Strength: <span id="glowVal">20</span></label>
+            <input type="range" id="glowStrength" min="0" max="50" value="20" step="1">
+        </div>
+
+        <div class="control-group">
+            <label>Face Density: <span id="densityVal">1</span> (1=max)</label>
+            <input type="range" id="faceDensity" min="1" max="10" value="1" step="1">
+        </div>
+
+        <div class="control-group">
+            <label>Hand Interpolation: <span id="handInterpVal">5</span></label>
+            <input type="range" id="handInterp" min="0" max="10" value="5" step="1">
+        </div>
+    </div>
+
+    <div id="stats">
+        FPS: <span id="fps">0</span> |
+        Points: <span id="pointCount">0</span>
+    </div>
+
+    <div id="message"></div>
+
+    <script type="module">
+        import {
+            FaceLandmarker,
+            HandLandmarker,
+            FilesetResolver
+        } from "https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.21/vision_bundle.mjs";
+
+        // ===========================================
+        // CONFIGURATION
+        // ===========================================
+        const CONFIG = {
+            pointSize: 4,
+            trailStrength: 0.12,
+            glowStrength: 20,
+            faceDensity: 1,
+            handInterpolation: 5,  // Extra points between landmarks
+            showLines: false,
+            primaryColor: '#00ffff',
+            secondaryColor: '#00ffaa',
+            accentColor: '#ff00ff'
+        };
+
+        // ===========================================
+        // GLOBALS
+        // ===========================================
+        const canvas = document.getElementById('canvas');
+        const ctx = canvas.getContext('2d');
+        const video = document.getElementById('video');
+        const message = document.getElementById('message');
+
+        let faceLandmarker = null;
+        let handLandmarker = null;
+        let isRunning = false;
+        let lastFrameTime = 0;
+        let frameCount = 0;
+        let fps = 0;
+        let animationId = null;
+
+        // Hand connections - all bones
+        const HAND_CONNECTIONS = [
+            // Thumb
+            [0, 1], [1, 2], [2, 3], [3, 4],
+            // Index
+            [0, 5], [5, 6], [6, 7], [7, 8],
+            // Middle
+            [0, 9], [9, 10], [10, 11], [11, 12],
+            // Ring
+            [0, 13], [13, 14], [14, 15], [15, 16],
+            // Pinky
+            [0, 17], [17, 18], [18, 19], [19, 20],
+            // Palm cross connections
+            [5, 9], [9, 13], [13, 17]
+        ];
+
+        // Additional palm fill connections for denser mesh
+        const PALM_CONNECTIONS = [
+            [0, 5], [0, 9], [0, 13], [0, 17],
+            [1, 5], [2, 5],
+            [5, 9], [6, 10],
+            [9, 13], [10, 14],
+            [13, 17], [14, 18]
+        ];
+
+        // Face silhouette for outline
+        const FACE_SILHOUETTE = [
+            10, 338, 297, 332, 284, 251, 389, 356, 454, 323, 361, 288,
+            397, 365, 379, 378, 400, 377, 152, 148, 176, 149, 150, 136,
+            172, 58, 132, 93, 234, 127, 162, 21, 54, 103, 67, 109
+        ];
+
+        const FACE_CONNECTIONS = [
+            // Left eye
+            [33, 133], [133, 159], [159, 145], [145, 33],
+            [33, 7], [133, 173], [159, 158], [145, 153],
+            // Right eye
+            [362, 263], [263, 386], [386, 374], [374, 362],
+            [362, 382], [263, 398], [386, 385], [374, 380],
+            // Nose
+            [168, 6], [6, 197], [197, 195], [195, 5], [5, 4],
+            [6, 351], [6, 122], [4, 1], [1, 19],
+            // Lips outer
+            [61, 146], [146, 91], [91, 181], [181, 84], [84, 17],
+            [17, 314], [314, 405], [405, 321], [321, 375], [375, 291], [291, 61],
+            // Lips inner
+            [78, 95], [95, 88], [88, 178], [178, 87], [87, 14],
+            [14, 317], [317, 402], [402, 318], [318, 324], [324, 308], [308, 78],
+            // Eyebrows
+            [70, 63], [63, 105], [105, 66], [66, 107], [107, 55],
+            [300, 293], [293, 334], [334, 296], [336, 285],
+            // Face silhouette
+            ...FACE_SILHOUETTE.slice(0, -1).map((v, i) => [v, FACE_SILHOUETTE[i + 1]]),
+            [FACE_SILHOUETTE[FACE_SILHOUETTE.length - 1], FACE_SILHOUETTE[0]]
+        ];
+
+        // ===========================================
+        // MESSAGE HELPER
+        // ===========================================
+        function showMessage(text, hint, isError) {
+            message.textContent = '';
+            message.className = isError ? 'error' : '';
+
+            if (!isError && text.includes('Loading')) {
+                const spinner = document.createElement('div');
+                spinner.className = 'loading-spinner';
+                message.appendChild(spinner);
+            }
+
+            const mainText = document.createElement('div');
+            mainText.textContent = text;
+            message.appendChild(mainText);
+
+            if (hint) {
+                const hintEl = document.createElement('div');
+                hintEl.className = 'hint';
+                hintEl.textContent = hint;
+                message.appendChild(hintEl);
+            }
+
+            message.style.display = 'block';
+        }
+
+        function hideMessage() {
+            message.style.display = 'none';
+        }
+
+        // ===========================================
+        // INITIALIZATION
+        // ===========================================
+        async function initMediaPipe() {
+            try {
+                showMessage('Loading MediaPipe vision module...');
+
+                const vision = await FilesetResolver.forVisionTasks(
+                    "https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.21/wasm"
+                );
+
+                showMessage('Loading Face Landmarker model...');
+
+                faceLandmarker = await FaceLandmarker.createFromOptions(vision, {
+                    baseOptions: {
+                        modelAssetPath: "https://storage.googleapis.com/mediapipe-models/face_landmarker/face_landmarker/float16/1/face_landmarker.task",
+                        delegate: "GPU"
+                    },
+                    runningMode: "VIDEO",
+                    numFaces: 1,
+                    outputFaceBlendshapes: false,
+                    outputFacialTransformationMatrixes: false
+                });
+
+                showMessage('Loading Hand Landmarker model...');
+
+                handLandmarker = await HandLandmarker.createFromOptions(vision, {
+                    baseOptions: {
+                        modelAssetPath: "https://storage.googleapis.com/mediapipe-models/hand_landmarker/hand_landmarker/float16/1/hand_landmarker.task",
+                        delegate: "GPU"
+                    },
+                    runningMode: "VIDEO",
+                    numHands: 2
+                });
+
+                showMessage('Ready! Click "Start Camera" to begin.');
+
+            } catch (error) {
+                console.error('MediaPipe init error:', error);
+                showMessage('Failed to load MediaPipe', 'Error: ' + error.message, true);
+            }
+        }
+
+        // ===========================================
+        // CAMERA
+        // ===========================================
+        async function startCamera() {
+            try {
+                showMessage('Requesting camera access...');
+
+                const stream = await navigator.mediaDevices.getUserMedia({
+                    video: {
+                        facingMode: 'user',
+                        width: { ideal: 1920 },
+                        height: { ideal: 1080 }
+                    },
+                    audio: false
+                });
+
+                video.srcObject = stream;
+                await video.play();
+
+                resizeCanvas();
+                hideMessage();
+                isRunning = true;
+                document.getElementById('cameraBtn').textContent = 'Stop Camera';
+                document.getElementById('cameraBtn').classList.add('active');
+
+                lastFrameTime = performance.now();
+                render();
+
+            } catch (error) {
+                console.error('Camera error:', error);
+
+                if (error.name === 'NotAllowedError') {
+                    showMessage('Camera access denied', 'Please allow camera access and refresh.', true);
+                } else if (error.name === 'NotFoundError') {
+                    showMessage('No camera found', 'Please connect a webcam.', true);
+                } else {
+                    showMessage('Camera error: ' + error.message, 'Try Chrome or Firefox.', true);
+                }
+            }
+        }
+
+        function stopCamera() {
+            isRunning = false;
+
+            if (animationId) {
+                cancelAnimationFrame(animationId);
+                animationId = null;
+            }
+
+            if (video.srcObject) {
+                video.srcObject.getTracks().forEach(track => track.stop());
+                video.srcObject = null;
+            }
+
+            document.getElementById('cameraBtn').textContent = 'Start Camera';
+            document.getElementById('cameraBtn').classList.remove('active');
+
+            ctx.fillStyle = '#000';
+            ctx.fillRect(0, 0, canvas.width, canvas.height);
+
+            showMessage('Camera stopped. Click "Start Camera" to resume.');
+        }
+
+        function resizeCanvas() {
+            canvas.width = window.innerWidth;
+            canvas.height = window.innerHeight;
+        }
+
+        // ===========================================
+        // RENDERING
+        // ===========================================
+        function render() {
+            if (!isRunning) return;
+
+            animationId = requestAnimationFrame(render);
+
+            frameCount++;
+            const now = performance.now();
+            if (now - lastFrameTime >= 1000) {
+                fps = frameCount;
+                frameCount = 0;
+                lastFrameTime = now;
+                document.getElementById('fps').textContent = fps;
+            }
+
+            if (video.readyState < 2) return;
+
+            // Trail effect
+            ctx.fillStyle = `rgba(0, 0, 0, ${CONFIG.trailStrength})`;
+            ctx.fillRect(0, 0, canvas.width, canvas.height);
+
+            const timestamp = performance.now();
+            let totalPoints = 0;
+
+            // Face landmarks
+            if (faceLandmarker) {
+                try {
+                    const faceResults = faceLandmarker.detectForVideo(video, timestamp);
+                    if (faceResults.faceLandmarks && faceResults.faceLandmarks.length > 0) {
+                        totalPoints += drawFaceLandmarks(faceResults.faceLandmarks[0]);
+                    }
+                } catch (e) {}
+            }
+
+            // Hand landmarks
+            if (handLandmarker) {
+                try {
+                    const handResults = handLandmarker.detectForVideo(video, timestamp);
+                    if (handResults.landmarks && handResults.landmarks.length > 0) {
+                        const handsToRender = Math.min(handResults.landmarks.length, 2);
+                        for (let i = 0; i < handsToRender; i++) {
+                            totalPoints += drawHandLandmarks(handResults.landmarks[i], i);
+                        }
+                    }
+                } catch (e) {}
+            }
+
+            document.getElementById('pointCount').textContent = totalPoints;
+        }
+
+        function drawFaceLandmarks(landmarks) {
+            const density = CONFIG.faceDensity;
+            let pointsDrawn = 0;
+
+            ctx.shadowBlur = CONFIG.glowStrength;
+            ctx.shadowColor = CONFIG.primaryColor;
+
+            // Draw connections
+            if (CONFIG.showLines) {
+                ctx.strokeStyle = CONFIG.primaryColor;
+                ctx.lineWidth = 1;
+                ctx.globalAlpha = 0.4;
+
+                for (const [startIdx, endIdx] of FACE_CONNECTIONS) {
+                    const start = landmarks[startIdx];
+                    const end = landmarks[endIdx];
+                    if (!start || !end) continue;
+
+                    ctx.beginPath();
+                    ctx.moveTo(mirrorX(start.x) * canvas.width, start.y * canvas.height);
+                    ctx.lineTo(mirrorX(end.x) * canvas.width, end.y * canvas.height);
+                    ctx.stroke();
+                }
+                ctx.globalAlpha = 1;
+            }
+
+            // Draw ALL points
+            ctx.fillStyle = CONFIG.primaryColor;
+
+            for (let i = 0; i < landmarks.length; i++) {
+                if (density > 1 && i % density !== 0) continue;
+
+                const landmark = landmarks[i];
+                const x = mirrorX(landmark.x) * canvas.width;
+                const y = landmark.y * canvas.height;
+                const z = landmark.z || 0;
+
+                const depthScale = 1 - (z * 2);
+                const size = CONFIG.pointSize * Math.max(0.5, Math.min(2, depthScale));
+
+                ctx.beginPath();
+                ctx.arc(x, y, size, 0, Math.PI * 2);
+                ctx.fill();
+
+                // Bright center
+                ctx.shadowBlur = 0;
+                ctx.fillStyle = '#ffffff';
+                ctx.beginPath();
+                ctx.arc(x, y, size * 0.35, 0, Math.PI * 2);
+                ctx.fill();
+
+                ctx.shadowBlur = CONFIG.glowStrength;
+                ctx.fillStyle = CONFIG.primaryColor;
+                pointsDrawn++;
+            }
+
+            return pointsDrawn;
+        }
+
+        function drawHandLandmarks(landmarks, handIndex) {
+            const color = handIndex === 0 ? CONFIG.secondaryColor : CONFIG.accentColor;
+            const interp = CONFIG.handInterpolation;
+            let pointsDrawn = 0;
+
+            ctx.shadowBlur = CONFIG.glowStrength * 1.3;
+            ctx.shadowColor = color;
+
+            // Collect all points to draw (original + interpolated)
+            const allPoints = [];
+
+            // Add original landmarks
+            for (let i = 0; i < landmarks.length; i++) {
+                const lm = landmarks[i];
+                allPoints.push({
+                    x: mirrorX(lm.x) * canvas.width,
+                    y: lm.y * canvas.height,
+                    z: lm.z || 0,
+                    isOriginal: true,
+                    isFingertip: [4, 8, 12, 16, 20].includes(i)
+                });
+            }
+
+            // Add interpolated points along all connections
+            if (interp > 0) {
+                const allConnections = [...HAND_CONNECTIONS, ...PALM_CONNECTIONS];
+
+                for (const [startIdx, endIdx] of allConnections) {
+                    const start = landmarks[startIdx];
+                    const end = landmarks[endIdx];
+
+                    for (let t = 1; t <= interp; t++) {
+                        const ratio = t / (interp + 1);
+                        const x = start.x + (end.x - start.x) * ratio;
+                        const y = start.y + (end.y - start.y) * ratio;
+                        const z = (start.z || 0) + ((end.z || 0) - (start.z || 0)) * ratio;
+
+                        allPoints.push({
+                            x: mirrorX(x) * canvas.width,
+                            y: y * canvas.height,
+                            z: z,
+                            isOriginal: false,
+                            isFingertip: false
+                        });
+                    }
+                }
+            }
+
+            // Draw skeleton lines
+            if (CONFIG.showLines) {
+                ctx.strokeStyle = color;
+                ctx.lineWidth = 1.5;
+                ctx.globalAlpha = 0.5;
+
+                for (const [startIdx, endIdx] of HAND_CONNECTIONS) {
+                    const start = landmarks[startIdx];
+                    const end = landmarks[endIdx];
+
+                    ctx.beginPath();
+                    ctx.moveTo(mirrorX(start.x) * canvas.width, start.y * canvas.height);
+                    ctx.lineTo(mirrorX(end.x) * canvas.width, end.y * canvas.height);
+                    ctx.stroke();
+                }
+                ctx.globalAlpha = 1;
+            }
+
+            // Draw all points
+            ctx.fillStyle = color;
+
+            for (const point of allPoints) {
+                const depthScale = 1 - (point.z * 3);
+                let size = CONFIG.pointSize * Math.max(0.5, Math.min(2, depthScale));
+
+                // Original points are larger
+                if (point.isOriginal) {
+                    size *= 1.4;
+                } else {
+                    size *= 0.7;  // Interpolated points are smaller
+                }
+
+                // Fingertips are larger
+                if (point.isFingertip) {
+                    size *= 1.5;
+                }
+
+                ctx.beginPath();
+                ctx.arc(point.x, point.y, size, 0, Math.PI * 2);
+                ctx.fill();
+
+                // Bright center for original points
+                if (point.isOriginal) {
+                    ctx.shadowBlur = 0;
+                    ctx.fillStyle = '#ffffff';
+                    ctx.beginPath();
+                    ctx.arc(point.x, point.y, size * 0.35, 0, Math.PI * 2);
+                    ctx.fill();
+                    ctx.shadowBlur = CONFIG.glowStrength * 1.3;
+                    ctx.fillStyle = color;
+                }
+
+                pointsDrawn++;
+            }
+
+            return pointsDrawn;
+        }
+
+        function mirrorX(x) {
+            return 1 - x;
+        }
+
+        // ===========================================
+        // UI
+        // ===========================================
+        function setupUI() {
+            document.getElementById('cameraBtn').addEventListener('click', () => {
+                if (isRunning) {
+                    stopCamera();
+                } else {
+                    startCamera();
+                }
+            });
+
+            document.getElementById('modeBtn').addEventListener('click', () => {
+                CONFIG.showLines = !CONFIG.showLines;
+                document.getElementById('modeBtn').textContent =
+                    CONFIG.showLines ? 'Mode: Points + Lines' : 'Mode: Points';
+            });
+
+            document.getElementById('togglePanel').addEventListener('click', () => {
+                const controls = document.getElementById('controls');
+                controls.classList.toggle('collapsed');
+                document.getElementById('togglePanel').textContent =
+                    controls.classList.contains('collapsed') ? '▶' : '◀';
+            });
+
+            document.getElementById('pointSize').addEventListener('input', (e) => {
+                CONFIG.pointSize = parseFloat(e.target.value);
+                document.getElementById('pointSizeVal').textContent = CONFIG.pointSize;
+            });
+
+            document.getElementById('trailStrength').addEventListener('input', (e) => {
+                CONFIG.trailStrength = parseFloat(e.target.value);
+                document.getElementById('trailVal').textContent = CONFIG.trailStrength.toFixed(2);
+            });
+
+            document.getElementById('glowStrength').addEventListener('input', (e) => {
+                CONFIG.glowStrength = parseInt(e.target.value);
+                document.getElementById('glowVal').textContent = CONFIG.glowStrength;
+            });
+
+            document.getElementById('faceDensity').addEventListener('input', (e) => {
+                CONFIG.faceDensity = parseInt(e.target.value);
+                document.getElementById('densityVal').textContent = CONFIG.faceDensity;
+            });
+
+            document.getElementById('handInterp').addEventListener('input', (e) => {
+                CONFIG.handInterpolation = parseInt(e.target.value);
+                document.getElementById('handInterpVal').textContent = CONFIG.handInterpolation;
+            });
+
+            window.addEventListener('resize', resizeCanvas);
+        }
+
+        // ===========================================
+        // BROWSER CHECK
+        // ===========================================
+        function checkBrowserSupport() {
+            const issues = [];
+
+            if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+                issues.push('getUserMedia not supported');
+            }
+
+            if (!window.WebAssembly) {
+                issues.push('WebAssembly not supported');
+            }
+
+            if (issues.length > 0) {
+                showMessage('Browser not supported', issues.join(', '), true);
+                return false;
+            }
+
+            return true;
+        }
+
+        // ===========================================
+        // MAIN
+        // ===========================================
+        async function main() {
+            resizeCanvas();
+
+            ctx.fillStyle = '#000';
+            ctx.fillRect(0, 0, canvas.width, canvas.height);
+
+            if (!checkBrowserSupport()) return;
+
+            setupUI();
+            await initMediaPipe();
+        }
+
+        main();
+    </script>
+</body>
+</html>
